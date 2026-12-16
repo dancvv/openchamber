@@ -248,13 +248,103 @@ describe('host-selected OpenCode provider', () => {
     const f = await fixture((req, res) => {
       if (req.url === '/api/session/ses_moved') return res.writeHead(302, { location: 'http://example.com/' }).end();
       if (req.url === '/api/session/ses_missing') return res.writeHead(404, { 'content-type': 'application/json' }).end('{"_tag":"SessionNotFoundError"}');
-      res.writeHead(200, { 'content-type': 'application/json', 'content-encoding': 'gzip' }).end(gzipSync('{"data":[]}'));
+      if (req.url === '/api/project') return res.writeHead(200, { 'content-type': 'application/json', 'content-encoding': 'gzip' }).end(gzipSync('{"data":[]}'));
+      res.writeHead(200, { 'content-type': 'application/json', 'content-encoding': 'gzip' }).end(gzipSync('{"data":[],"cursor":{"next":null}}'));
     });
     const missing = await fetch(`${f.baseUrl}/api/session/ses_missing`, { headers: f.headers });
     expect(missing.status).toBe(404);
     expect(await missing.json()).toEqual({ _tag: 'SessionNotFoundError' });
-    expect(await (await fetch(`${f.baseUrl}/api/session`, { headers: f.headers })).json()).toEqual({ data: [] });
+    const streamed = await fetch(`${f.baseUrl}/api/project`, { headers: f.headers });
+    expect(streamed.headers.get('content-encoding')).toBe('gzip');
+    expect(await streamed.json()).toEqual({ data: [] });
+    const projected = await fetch(`${f.baseUrl}/api/session`, { headers: f.headers });
+    expect(projected.headers.get('content-encoding')).toBeNull();
+    expect(await projected.json()).toEqual({ data: [], cursor: { next: null } });
     expect((await fetch(`${f.baseUrl}/api/session/ses_moved`, { headers: f.headers })).status).toBe(502);
+  });
+
+  test('projects large session list pages before the response cap while keeping single-session details', async () => {
+    const patch = `@@ -1,20 +1,20 @@\n${'+const line = 1234567890;\n'.repeat(1800)}`;
+    const makeSession = (index) => ({
+      id: `ses_${index}`,
+      projectID: 'proj_main',
+      title: `Session ${index}`,
+      cost: 0.01,
+      tokens: { input: 10, output: 20, reasoning: 0, cache: { read: 0, write: 0 } },
+      time: { created: 1000 + index, updated: 2000 + index },
+      location: { directory: '/repo/app' },
+      metadata: { openchamber: { mode: 'default', knowledge_context_delivered: ['retired'] } },
+      permissions: [{ action: 'tool.use', resource: 'bash', effect: 'allow' }],
+      revert: {
+        messageID: `msg_${index}`,
+        partID: 'part_1',
+        snapshot: 'snap_1',
+        files: [{ file: `src/file-${index}.ts`, patch, additions: 1800, deletions: 0, status: 'modified' }],
+      },
+    });
+    const rawList = JSON.stringify({
+      data: Array.from({ length: 500 }, (_, index) => makeSession(index + 1)),
+      cursor: { previous: null, next: 'cur_500' },
+    });
+    expect(Buffer.byteLength(rawList)).toBeGreaterThan(GUEST_REQUEST_RESPONSE_MAX);
+    const single = makeSession(1);
+    const f = await fixture((req, res) => {
+      if (req.url === '/api/session/ses_1') {
+        return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ data: single }));
+      }
+      if (req.url === '/api/session?limit=500&compressed=1') {
+        return res.writeHead(200, { 'content-type': 'application/json', 'content-encoding': 'gzip' }).end(gzipSync(rawList));
+      }
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' }).end(rawList);
+    });
+    const page = await f.client.session.list({ limit: 500 });
+    expect(page.data).toHaveLength(500);
+    expect(page.cursor.next).toBe('cur_500');
+    expect(page.data[0].revert).toEqual({ messageID: 'msg_1', partID: 'part_1' });
+    expect(page.data[0].permissions).toBeUndefined();
+    expect(page.data[0].metadata).toEqual({ openchamber: { mode: 'default' } });
+
+    const compressed = await fetch(`${f.baseUrl}/api/session?limit=500&compressed=1`, { headers: f.headers });
+    expect(compressed.status).toBe(200);
+    expect(compressed.headers.get('content-encoding')).toBeNull();
+    const compressedBytes = Buffer.from(await compressed.arrayBuffer());
+    expect(compressedBytes.length).toBeLessThan(GUEST_REQUEST_RESPONSE_MAX);
+    expect(Number(compressed.headers.get('content-length'))).toBe(compressedBytes.length);
+    expect(JSON.parse(compressedBytes.toString('utf8')).data).toHaveLength(500);
+
+    const detail = await f.client.session.get({ sessionID: 'ses_1' });
+    expect(detail.revert?.snapshot).toBe('snap_1');
+    expect(detail.revert?.files).toHaveLength(1);
+    expect(detail.permissions).toHaveLength(1);
+  });
+
+  test('refuses a projected session list that still exceeds the response cap or loses approval mid-read', async () => {
+    let sendRest;
+    let firstArrived;
+    const arrived = new Promise((resolve) => { firstArrived = resolve; });
+    const f = await fixture((req, res) => {
+      if (req.url === '/api/session?oversized=1') {
+        const title = 'x'.repeat(20_000);
+        const huge = JSON.stringify({
+          data: Array.from({ length: 450 }, (_, index) => ({ id: `ses_${index}`, title })),
+          cursor: {},
+        });
+        return res.writeHead(200, { 'content-type': 'application/json' }).end(huge);
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.write('{"data":[{"id":"ses_1"}');
+      firstArrived();
+      sendRest = () => res.end('],"cursor":{}}');
+    });
+    const oversized = await fetch(`${f.baseUrl}/api/session?oversized=1`, { headers: f.headers });
+    expect(oversized.status).toBe(502);
+
+    const pending = fetch(`${f.baseUrl}/api/session`, { headers: f.headers });
+    await arrived;
+    f.withdraw();
+    sendRest();
+    const withdrawn = await pending;
+    expect(withdrawn.status).toBe(502);
   });
 
   test('an oversized streamed body terminates instead of becoming a truncated successful payload', async () => {

@@ -4,11 +4,14 @@ import type { AddressInfo } from 'node:net';
 import { Transform } from 'node:stream';
 import type { TransformCallback } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { brotliDecompress, gunzip, inflate } from 'node:zlib';
 
 import { GUEST_REQUEST_RESPONSE_MAX, GUEST_REQUEST_TIMEOUT_MS, requestedGuestCapabilities, serviceProvides } from '@openchamber/sdk';
 import type { GuestCapability } from '@openchamber/sdk';
 
 import { shouldForwardProxyResponseHeader } from '../../../proxy-headers.js';
+import { sanitizeSessionListPayload } from '../../opencode/proxy.js';
+import { sessionListRecords } from '../../opencode/session-list-records.js';
 
 export type OpenCodeGuest = Parameters<typeof requestedGuestCapabilities>[0] & {
   enabled?: boolean;
@@ -44,9 +47,98 @@ const READS = [
   /^\/api\/event$/,
 ];
 
-const isListedRead = (method: string | undefined, url: string) => {
+const SESSION_LIST_PATH = '/api/session';
+const SESSION_LIST_UPSTREAM_MAX = 128 * 1024 * 1024;
+const SESSION_LIST_CHECK_STEP = 1024 * 1024;
+
+const pathnameOf = (url: string) => {
   const [pathname = ''] = url.split('?', 1);
-  return method === 'GET' && READS.some((read) => read.test(pathname));
+  return pathname;
+};
+
+const isListedRead = (method: string | undefined, url: string) =>
+  method === 'GET' && READS.some((read) => read.test(pathnameOf(url)));
+
+const isJsonSessionList = (url: string, status: number, headers: http.IncomingHttpHeaders) =>
+  pathnameOf(url) === SESSION_LIST_PATH
+  && status >= 200
+  && status < 300
+  && (headers['content-type'] ?? '').toLowerCase().includes('application/json');
+
+const decompress = (bytes: Buffer, encoding: string, maxOutputLength: number): Promise<Buffer> | null => {
+  if (encoding === '' || encoding === 'identity') return Promise.resolve(bytes);
+  if (encoding === 'gzip' || encoding === 'x-gzip') {
+    return new Promise((resolve, reject) => gunzip(bytes, { maxOutputLength }, (error, result) => (error ? reject(error) : resolve(result))));
+  }
+  if (encoding === 'deflate') {
+    return new Promise((resolve, reject) => inflate(bytes, { maxOutputLength }, (error, result) => (error ? reject(error) : resolve(result))));
+  }
+  if (encoding === 'br') {
+    return new Promise((resolve, reject) => brotliDecompress(bytes, { maxOutputLength }, (error, result) => (error ? reject(error) : resolve(result))));
+  }
+  return null;
+};
+
+const readUpstream = async (incoming: http.IncomingMessage, limit: number, mayDeliver: () => Promise<boolean>) => {
+  const chunks: Buffer[] = [];
+  let bytes = 0;
+  let nextCheck = SESSION_LIST_CHECK_STEP;
+  for await (const chunk of incoming) {
+    const piece = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    bytes += piece.length;
+    if (bytes > limit) throw new Error('OpenCode transfer exceeds the limit.');
+    if (bytes >= nextCheck) {
+      nextCheck = bytes + SESSION_LIST_CHECK_STEP;
+      if (!await mayDeliver()) throw new Error('This transfer may no longer deliver.');
+    }
+    chunks.push(piece);
+  }
+  return Buffer.concat(chunks, bytes);
+};
+
+const copyResponseHeaders = (incomingHeaders: http.IncomingHttpHeaders, response: http.ServerResponse, keepEncoding: boolean) => {
+  for (const [name, value] of Object.entries(incomingHeaders)) {
+    if (value !== undefined && name !== 'set-cookie' && ((keepEncoding && name === 'content-encoding') || shouldForwardProxyResponseHeader(name))) {
+      response.setHeader(name, value);
+    }
+  }
+};
+
+const projectSessionList = (decoded: Buffer): Buffer | null => {
+  try {
+    const parsed: unknown = JSON.parse(decoded.toString('utf8'));
+    if (!sessionListRecords(parsed)) return null;
+    return Buffer.from(JSON.stringify(sanitizeSessionListPayload(parsed)), 'utf8');
+  } catch {
+    return null;
+  }
+};
+
+const deliverSessionList = async (
+  incoming: http.IncomingMessage,
+  status: number,
+  response: http.ServerResponse,
+  mayDeliver: () => Promise<boolean>,
+) => {
+  const raw = await readUpstream(incoming, SESSION_LIST_UPSTREAM_MAX, mayDeliver);
+  const encoding = (incoming.headers['content-encoding'] ?? '').trim().toLowerCase();
+  const inflation = decompress(raw, encoding, SESSION_LIST_UPSTREAM_MAX);
+  let decoded: Buffer | null = null;
+  if (inflation) {
+    try {
+      decoded = await inflation;
+    } catch (error) {
+      if (error instanceof RangeError || (error instanceof Error && 'code' in error && error.code === 'ERR_BUFFER_TOO_LARGE')) throw error;
+    }
+  }
+  const projected = decoded ? projectSessionList(decoded) : null;
+  const body = projected ?? raw;
+  if (body.length > GUEST_REQUEST_RESPONSE_MAX) throw new Error('OpenCode transfer exceeds the limit.');
+  if (!await mayDeliver()) throw new Error('This transfer may no longer deliver.');
+  copyResponseHeaders(incoming.headers, response, projected === null);
+  response.setHeader('content-length', String(body.length));
+  response.writeHead(status);
+  response.end(body);
 };
 
 const approved = (guest: OpenCodeGuest | null) => {
@@ -132,14 +224,16 @@ export const createGuestOpenCodeProvider = ({ currentGuest, buildOpenCodeUrl, ge
             resolve();
             return;
           }
-          for (const [name, value] of Object.entries(incoming.headers)) {
-            if (value !== undefined && name !== 'set-cookie' && (name === 'content-encoding' || shouldForwardProxyResponseHeader(name))) response.setHeader(name, value);
+          if (isJsonSessionList(url, status, incoming.headers)) {
+            deliverSessionList(incoming, status, response, mayDeliver).then(resolve, reject);
+            return;
           }
+          copyResponseHeaders(incoming.headers, response, true);
           response.writeHead(status);
           pipeline(incoming, relay(mayDeliver), response).then(resolve, reject);
         });
         upstream.setTimeout(GUEST_REQUEST_TIMEOUT_MS, () => upstream.destroy(new Error('OpenCode request stalled.')));
-        upstream.once('error', reject);
+        upstream.on('error', reject);
         upstream.end();
       });
     } catch {

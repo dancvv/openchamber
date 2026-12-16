@@ -14,7 +14,7 @@ The SDK owns the `opencode` role and approval capability. Extension business log
 - A listed read changes nothing and starts nothing on OpenCode: `/api/project`, the session list, `/api/session/active`, a session, its messages, and `/api/event`. Each is answered without a location, so none of them starts MCP servers. A new entry has to hold to this: read its OpenCode handler and its middleware before adding it.
 - Only the path, the query and `Accept` reach OpenCode, with the upstream authentication substituted. A request body, directory headers and cookies do not. Redirects are refused. There is no discovery, process launch or fallback, and each incoming call makes one upstream call.
 - Each call uses the OpenCode the host has selected when it arrives. When the host moves to another OpenCode, a transfer still open ends at its next chunk, before that chunk reaches the service. The event stream has a heartbeat every 15 seconds, so it ends within that time. Multiple calls are not an atomic snapshot across instance changes.
-- Transfers are capped at the existing guest response limit, the event stream included. An oversized or interrupted stream terminates; it never becomes a complete truncated payload. Upstream inactivity uses the guest timeout.
+- Delivered responses are capped at the existing guest response limit, the event stream included. Session list JSON on `/api/session` is projected through the proxy's session-list allowlist first, bounded on the upstream read at 128 MiB so staged revert diffs and permission rulesets can be stripped before the guest response limit is checked. An oversized or interrupted transfer fails or terminates; it never becomes a complete truncated payload. Upstream inactivity uses the guest timeout.
 - Web and Electron use this backend-owned transport, whether their UI reaches the host directly or through Relay. VS Code exposes no extension catalog. Hosted mobile and Capacitor read the catalog of the host, and the transport runs there as it does for any client.
 
 # Decisions
@@ -45,4 +45,8 @@ Node's `IncomingMessage` also represents requests, so its status code is optiona
 
 ### Why compressed response headers are forwarded
 
-[Node's native HTTP client](https://nodejs.org/api/http.html) preserves compressed response bytes. Forwarding `content-encoding` keeps the bytes and their declared encoding consistent.
+[Node's native HTTP client](https://nodejs.org/api/http.html) preserves compressed response bytes on streamed reads, so forwarding `content-encoding` keeps those bytes and their declared encoding consistent. Projected `/api/session` lists inflate compressed JSON first and answer plain UTF-8 JSON without `content-encoding`.
+
+### Why session lists are projected here and single reads stream raw
+
+OpenCode's `GET /api/session` includes full `revert.files` patches, `revert.snapshot` and `permissions` on every row, which pushes a 500-session page past `GUEST_REQUEST_RESPONSE_MAX` while the projected list is a few hundred kilobytes. Projecting `/api/session` with `sanitizeSessionListPayload` strips those fields while rechecking approval and the selected OpenCode during the upstream read and before answering. Streaming the raw list cut large pages off mid-body, while routing through OpenChamber's `/api/session` endpoint would fold in UI overlays and isolated-space sessions that do not exist on the host OpenCode. Single-session reads keep the full record.
