@@ -95,6 +95,24 @@ describe('windowTurns', () => {
         expect(model.messageToTurnId.get('r1')).toBe('u1');
         expect(model.turnIds).toEqual(projectTurnRecords(attachSyntheticContext(messages)).turns.map((turn) => turn.turnId));
         expect(updateTurnWindowModelIncremental(buildTurnWindowModel(messages.slice(0, 2)), messages.slice(0, 2), messages.slice(0, 3))).toBeNull();
+
+        const nativeSubagent = entry({
+            id: 'bg1',
+            sessionID: 's',
+            role: 'synthetic',
+            time: { created: 4 },
+            text: '<background-result kind="subagent" sessionID="ses_child" state="completed" description="audit">\nDone\n</background-result>',
+            description: 'audit',
+        });
+        const nativeMessages: ChatMessageEntry[] = [
+            entry({ id: 'u1', sessionID: 's', role: 'user', time: { created: 1 } }),
+            answer('a1', 'tool-calls'),
+            nativeSubagent,
+            answer('a2', 'stop'),
+        ];
+        const nativeModel = buildTurnWindowModel(nativeMessages);
+        expect(nativeModel.turnIds).toEqual(['u1', 'bg1']);
+        expect(nativeModel.turnIds).toEqual(projectTurnRecords(attachSyntheticContext(nativeMessages)).turns.map((turn) => turn.turnId));
     });
 
     test('keeps a report admitted after a steer in the steer\'s turn and opens one after an idle marker', () => {

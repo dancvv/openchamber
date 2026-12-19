@@ -74,8 +74,18 @@ describe("readShellCompletion", () => {
   test("unwraps the background-result envelope OpenCode 2.4 sends, and only a shell one", () => {
     const text = '<background-result kind="shell" id="job_1" state="completed" command="sleep 1">\n5 minutes elapsed\n</background-result>'
     expect(readShellCompletion(completion({ text }))?.output).toBe("5 minutes elapsed")
+    expect(readShellCompletion(completion({ text, metadata: undefined }))).toEqual({
+      shellID: "job_1",
+      state: "completed",
+      exit: undefined,
+      signal: undefined,
+      timeout: undefined,
+      output: "5 minutes elapsed",
+      endedAt: 5000,
+    })
     const subagent = '<background-result kind="subagent" sessionID="ses_1" state="completed">\nDone\n</background-result>'
     expect(readShellCompletion(completion({ text: subagent }))?.output).toBe(subagent)
+    expect(readShellCompletion(completion({ text: subagent, metadata: undefined }))).toBeUndefined()
   })
 
   test("a non-zero exit, a signal, a timeout and a cancel all count as failed", () => {

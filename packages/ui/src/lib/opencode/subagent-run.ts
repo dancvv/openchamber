@@ -1,7 +1,7 @@
 
 import { z } from "zod"
 
-import { unwrapBackgroundResult } from "./background-result"
+import { readBackgroundResultEnvelope, unwrapBackgroundResult } from "./background-result"
 import { ascendingIdCreatedAt } from "./ids"
 import type { Message, Metadata, Part, Session, SyntheticMessage, ToolPart } from "./model"
 import { optionalText } from "./toolInputSchemas"
@@ -28,18 +28,40 @@ const runMetadataSchema = z.object({
   state: z.enum(["running", "completed", "error", "cancelled"]),
 })
 
+const optionalAgentMetadataSchema = z.object({
+  agent: z.string().min(1),
+})
+
 export function readSubagentRun(message: Message): SubagentRun | undefined {
   if (message.role !== "synthetic") return undefined
   const parsed = runMetadataSchema.safeParse(message.metadata ?? {})
-  if (!parsed.success) return undefined
+  const envelope = readBackgroundResultEnvelope(message.text)
+  const subagentEnvelope = envelope?.kind === "subagent" ? envelope : undefined
+  const metadataAgent = optionalAgentMetadataSchema.safeParse(message.metadata ?? {}).data?.agent
+  let base: { childSessionID: string; agent?: string; state: SubagentRunState } | undefined
+  if (parsed.success) {
+    base = {
+      childSessionID: parsed.data.childID,
+      agent: parsed.data.agent ?? subagentEnvelope?.agent,
+      state: parsed.data.state,
+    }
+  } else if (subagentEnvelope) {
+    base = {
+      childSessionID: subagentEnvelope.childSessionID,
+      agent: metadataAgent ?? subagentEnvelope.agent,
+      state: subagentEnvelope.state,
+    }
+  }
+  if (!base) return undefined
+  const description = message.description ?? subagentEnvelope?.description
   const run: SubagentRun = {
-    childSessionID: parsed.data.childID,
-    agent: parsed.data.agent,
-    state: parsed.data.state,
-    description: message.description,
-    output: unwrapBackgroundResult(message.text, "subagent") ?? message.text,
+    childSessionID: base.childSessionID,
+    state: base.state,
+    output: (subagentEnvelope?.body ?? unwrapBackgroundResult(message.text, "subagent")) ?? message.text,
     reportedAt: message.time.created,
   }
+  if (base.agent !== undefined) run.agent = base.agent
+  if (description !== undefined) run.description = description
   if (calledReports.has(message)) run.called = true
   return run
 }
@@ -148,9 +170,26 @@ export function findSubagentCancellation(
   return false
 }
 
-const endsAnswer = (message: Message): boolean => (
-  message.role === "assistant" && message.finish !== undefined && message.finish !== "tool-calls"
+const endsRun = (message: Message): boolean => (
+  message.role === "idle"
+  || (
+    message.role === "assistant"
+    && (
+      (message.finish !== undefined && message.finish !== "tool-calls")
+      || message.error !== undefined
+      || message.closedLocally === true
+    )
+  )
 )
+
+const wakesAssistant = <T extends { info: Message }>(records: readonly T[], fromIndex: number): boolean => {
+  for (let index = fromIndex + 1; index < records.length; index += 1) {
+    const { role } = records[index].info
+    if (role === "assistant") return true
+    if (role === "user" || role === "compaction") return false
+  }
+  return false
+}
 
 type LaunchReport = SubagentRun | "unassigned"
 export type SubagentHistory = ReadonlyMap<string, LaunchReport>
@@ -164,8 +203,9 @@ export function projectSubagentHistory<T extends { info: Message; parts: Part[] 
   const reports = new Map<string, LaunchReport>()
   const loadedSince = records[0]?.info.time.created ?? 0
   let answered = false
-  const kept = records.filter((record) => {
-    if (record.info.role === "assistant" || record.info.role === "user") answered = endsAnswer(record.info)
+  const kept = records.filter((record, index) => {
+    if (record.info.role === "user") answered = false
+    else if (record.info.role === "assistant" || record.info.role === "idle") answered = endsRun(record.info)
     if (record.info.role === "assistant") {
       for (const part of record.parts) {
         if (part.type !== "tool" || !isSubagentTool(part.tool)) continue
@@ -189,7 +229,7 @@ export function projectSubagentHistory<T extends { info: Message; parts: Part[] 
       calledReports.add(record.info)
       return true
     }
-    if (!childStartedAt) return true
+    if (!childStartedAt || wakesAssistant(records, index)) return true
     const startedAt = childStartedAt(run.childSessionID)
     return startedAt !== undefined && startedAt >= loadedSince
   })

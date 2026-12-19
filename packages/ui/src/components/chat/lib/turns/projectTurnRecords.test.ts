@@ -164,6 +164,23 @@ describe('projectTurnRecords', () => {
         expect(projection.turns.map((turn) => turn.turnId)).toEqual(['u1', 's1']);
         expect(projection.turns[1]?.assistantMessageIds).toEqual(['a2']);
         expect(projection.ungroupedMessageIds.has('s1')).toBe(false);
+
+        const nativeReport: ChatMessageEntry = {
+            info: {
+                id: 'bg1',
+                sessionID: 'ses_1',
+                role: 'synthetic',
+                time: { created: 3 },
+                text: '<background-result kind="subagent" sessionID="ses_child" state="completed" description="audit">\nok\n</background-result>',
+                description: 'audit',
+            },
+            parts: [],
+        };
+        const nativeProjection = projectTurnRecords([user, assistant, nativeReport, reaction]);
+
+        expect(nativeProjection.turns.map((turn) => turn.turnId)).toEqual(['u1', 'bg1']);
+        expect(nativeProjection.turns[1]?.assistantMessageIds).toEqual(['a2']);
+        expect(nativeProjection.ungroupedMessageIds.has('bg1')).toBe(false);
     });
 
     test('opens a turn at a compaction so the steps after it render under it', () => {

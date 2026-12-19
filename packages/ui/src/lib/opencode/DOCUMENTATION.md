@@ -225,12 +225,14 @@ generic rendering.
   the second notice that would wake the agent. A failed note stops nothing; a failed kill leaves successful kills in
   effect. A runtime switch after the note leaves work running on the old server.
 - Synthetic running-subagent entries are client-only and cannot be revert or
-  fork boundaries. A report can finish the launch row until an explicit
+  fork boundaries. Subagent, shell and Code Mode background readers accept
+  `<background-result>` envelopes directly when metadata omits their OpenChamber
+  fields. A report can finish the launch row until an explicit
   follow-up reaches the child. A follow-up that failed with only the requested
-  ID owns nothing: the child keeps its running row and report. Later reports belong to the session. Command-started
-  children get a standalone report only when their start falls in loaded history
-  and no call names them. Older or unknown starts remain reachable in the child
-  session list.
+  ID owns nothing: the child keeps its running row and report. Later reports belong to the session. Uncalled
+  children get a standalone report when their start falls in loaded history or
+  when the report wakes a following assistant reply. Trailing reports for older
+  or unknown starts remain reachable in the child session list.
 - Image tool metadata and synthetic completion messages provide live job
   boundaries. The global job list supplies authority after a stream gap.
 - A running shell from the wire keeps the optional call id OpenCode puts in its

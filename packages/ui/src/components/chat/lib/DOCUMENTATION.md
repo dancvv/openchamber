@@ -36,8 +36,8 @@ remain with the OpenCode integration and sync modules.
   inbox, or one after an answer, stays its own entry and opens a turn. Reports
   after an explicit subagent follow-up follow the same rule. Standalone command
   subagent reports and share answers always open a turn. Terminal evidence ends that
-  eligibility: an `idle` record, or a step with an error (an abort included),
-  `finish: error` or `closedLocally`; a report after it opens a turn. A report
+  eligibility: an `idle` record, a terminal `finish`, `closedLocally`, or a step
+  with an error, aborts included; a report after it opens a turn. A report
   admitted right after a steer that the run took at a step boundary (the step
   before the steer did not end the run) belongs to the steer's turn: it waits in
   that turn (`isReportHeldForStep`, drawn with its waiting notices) and becomes a

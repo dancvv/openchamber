@@ -3,7 +3,7 @@ import { z } from "zod"
 
 import { readContextPart } from "@/lib/messages/contextParts"
 
-import { unwrapBackgroundResult } from "./background-result"
+import { readBackgroundResultEnvelope, unwrapBackgroundResult } from "./background-result"
 import { readShellCancellation, readShellCompletion } from "./background-shell"
 import { readDispatchedSessionResult } from "./dispatched-session"
 import { readWorkflowReport } from "@/lib/workflows/report"
@@ -261,9 +261,15 @@ const buildCodemodeNotice = (
 
 const readCodemodeWake = (text: string, metadata: Metadata): CodemodeNotice | undefined => {
   const parsedMeta = codemodeWakeSchema.safeParse(metadata)
-  if (!parsedMeta.success) return undefined
-  const base = { jobID: parsedMeta.data.jobID, state: parsedMeta.data.state, text }
-  const rawBody = unwrapBackgroundResult(text, "codemode") ?? text
+  const envelope = readBackgroundResultEnvelope(text)
+  const codemodeEnvelope = envelope?.kind === "codemode" ? envelope : undefined
+  const base = parsedMeta.success
+    ? { jobID: parsedMeta.data.jobID, state: parsedMeta.data.state, text }
+    : codemodeEnvelope
+      ? { jobID: codemodeEnvelope.jobID, state: codemodeEnvelope.state, text }
+      : undefined
+  if (!base) return undefined
+  const rawBody = (codemodeEnvelope?.body ?? unwrapBackgroundResult(text, "codemode")) ?? text
   const parsed = parseLeadingJson(rawBody)
 
   if (parsed) {
@@ -321,11 +327,13 @@ const readCodemodeWake = (text: string, metadata: Metadata): CodemodeNotice | un
 export function readSessionNotice(message: Message): SessionNotice | undefined {
   if (message.role === "system") return readMove(message)
   if (message.role !== "synthetic") return undefined
-  const lead = readLeadNotice(message.text, message.metadata ?? {})
+  const metadata = message.metadata ?? {}
+  const lead = readLeadNotice(message.text, metadata)
   if (lead) return lead
+  const codemode = readCodemodeWake(message.text, metadata)
+  if (codemode) return codemode
   const description = message.description?.trim()
   if (!description) return undefined
-  const metadata = message.metadata ?? {}
   if (readContextPart({ type: "text", metadata: message.metadata })) return undefined
   if (readSubagentRun(message) || readDispatchedSessionResult(message) || readWorkflowReport(message) || readShareAnswer(message)) return undefined
   if (readShellCompletion(message) || readShellCancellation(message) || isSubagentCancellationNote(message)) return undefined
@@ -336,7 +344,6 @@ export function readSessionNotice(message: Message): SessionNotice | undefined {
   return readPullRequestWake(text, metadata)
     ?? readExtensionWaitWake(text, metadata)
     ?? readPageAnswerWake(text, metadata)
-    ?? readCodemodeWake(text, metadata)
     ?? { kind: "plugin", label: description, text }
 }
 

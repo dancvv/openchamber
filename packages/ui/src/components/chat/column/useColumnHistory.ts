@@ -2,6 +2,7 @@ import React from 'react';
 import type { ChatMessageEntry } from '../lib/turns/types';
 import { projectSubagentHistory } from '@/lib/opencode/subagent-run';
 import { dropReplyCommandRows } from '@/lib/opencode/reply-command';
+import { useGlobalSessionsStore } from '@/stores/useGlobalSessionsStore';
 import { useSessionStartTimes, useSessionMessageLoader } from '@/sync/sync-context';
 import { useChatTimelineController, type UseChatTimelineControllerResult } from '../hooks/useChatTimelineController';
 import type { MessageListHandle } from '../MessageList';
@@ -11,7 +12,10 @@ const HISTORY_TRIM_DELAY_MS = 3000;
 type TimelineControllerArgs = Parameters<typeof useChatTimelineController>[0];
 
 export function projectColumnHistory(allMessages: ChatMessageEntry[], leadMessages: ChatMessageEntry[] | undefined, sessionStartTimes: ReadonlyMap<string, number>) {
-    const { messages, reports } = projectSubagentHistory(allMessages, (childID) => sessionStartTimes.get(childID));
+    const { messages, reports } = projectSubagentHistory(
+        allMessages,
+        (childID) => sessionStartTimes.get(childID) ?? useGlobalSessionsStore.getState().entityById.get(childID)?.time.created,
+    );
     return { viewportMessages: dropReplyCommandRows(leadMessages ?? messages), subagentHistory: reports };
 }
 

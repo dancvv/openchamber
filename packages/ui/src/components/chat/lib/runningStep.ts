@@ -1,9 +1,13 @@
-import type { Message } from '@/lib/opencode/model';
+import type { AssistantFinish, Message } from '@/lib/opencode/model';
 
 import { isBackgroundReportEntry, isSkippedTimelineRole, isStepReport } from './timelineRoles';
 
+const isTerminalFinish = (finish: AssistantFinish | undefined): boolean => (
+    finish !== undefined && finish !== 'tool-calls'
+);
+
 const stepWasRunningAt = (step: Message, at: number): boolean => {
-    if (step.role !== 'assistant' || step.finish !== 'stop') return true;
+    if (step.role !== 'assistant' || !isTerminalFinish(step.finish)) return true;
     return step.time.completed !== undefined && at <= step.time.completed;
 };
 
@@ -14,7 +18,7 @@ const stepRanAt = (step: Message, at: number): boolean => {
 };
 
 const runGoesOn = (step: Message): boolean => (
-    step.role === 'assistant' && step.finish !== 'stop' && step.finish !== 'error' && step.error === undefined && step.closedLocally !== true
+    step.role === 'assistant' && !isTerminalFinish(step.finish) && step.error === undefined && step.closedLocally !== true
 );
 
 export const createRunTracker = <T>(infoOf: (step: T) => Message) => {

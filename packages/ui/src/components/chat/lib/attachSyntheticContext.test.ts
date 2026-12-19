@@ -367,6 +367,29 @@ describe('attachSyntheticContext', () => {
         expect(result.map((message) => message.info.id)).toEqual(['u1', 'a1', 's1', 'a2']);
     });
 
+    test('keeps a native background-result subagent report with description as a turn opener even without OpenChamber metadata or stop finish', () => {
+        const nativeReport = entry({
+            id: 'bg1',
+            sessionID: SESSION,
+            role: 'synthetic',
+            time: { created: 2 },
+            text: '<background-result kind="subagent" sessionID="ses_child" state="completed" description="audit">\nAll clear\n</background-result>',
+            description: 'audit',
+        });
+        const afterToolCalls = attachSyntheticContext([userMessage('u1', 'go'), step('a1', 'tool-calls'), nativeReport, step('a2', 'stop')]);
+        const afterShellNotice = attachSyntheticContext([
+            userMessage('u1', 'go'),
+            step('a1', 'stop'),
+            roleMessage('sh1', 'shell'),
+            nativeReport,
+            step('a2', 'stop'),
+        ]);
+
+        expect(afterToolCalls.map((message) => message.info.id)).toEqual(['u1', 'a1', 'bg1', 'a2']);
+        expect(noticeLabels(afterToolCalls[1])).toEqual([]);
+        expect(afterShellNotice.map((message) => message.info.id)).toEqual(['u1', 'a1', 'sh1', 'bg1', 'a2']);
+    });
+
     test('keeps the step with its notices identical while nothing changed', () => {
         const messages = [userMessage('u1', 'go'), step('a1', 'tool-calls'), pluginNotice('n1')];
         const first = attachSyntheticContext(messages);

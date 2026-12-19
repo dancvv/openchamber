@@ -1,7 +1,7 @@
 
 import { z } from "zod"
 
-import { unwrapBackgroundResult } from "./background-result"
+import { readBackgroundResultEnvelope, unwrapBackgroundResult } from "./background-result"
 import type { Message, Metadata, ToolInput, ToolPart } from "./model"
 
 export type RunningShell = {
@@ -60,17 +60,37 @@ const completionMetadataSchema = z.object({
   timeout: z.boolean().optional(),
 })
 
+const optionalShellDetailsSchema = z.object({
+  exit: z.number().optional().catch(undefined),
+  signal: z.string().optional().catch(undefined),
+  timeout: z.boolean().optional().catch(undefined),
+})
+
 export function readShellCompletion(message: Message): ShellCompletion | undefined {
   if (message.role !== "synthetic") return undefined
-  const parsed = completionMetadataSchema.safeParse(message.metadata ?? {})
-  if (!parsed.success) return undefined
+  const metadata = message.metadata ?? {}
+  const parsed = completionMetadataSchema.safeParse(metadata)
+  if (parsed.success) {
+    return {
+      shellID: parsed.data.shellID,
+      state: parsed.data.state,
+      exit: parsed.data.exit,
+      signal: parsed.data.signal,
+      timeout: parsed.data.timeout,
+      output: unwrapBackgroundResult(message.text, "shell") ?? message.text,
+      endedAt: message.time.created,
+    }
+  }
+  const envelope = readBackgroundResultEnvelope(message.text)
+  if (envelope?.kind !== "shell") return undefined
+  const details = optionalShellDetailsSchema.parse(metadata)
   return {
-    shellID: parsed.data.shellID,
-    state: parsed.data.state,
-    exit: parsed.data.exit,
-    signal: parsed.data.signal,
-    timeout: parsed.data.timeout,
-    output: unwrapBackgroundResult(message.text, "shell") ?? message.text,
+    shellID: envelope.shellID,
+    state: envelope.state,
+    exit: details.exit,
+    signal: details.signal,
+    timeout: details.timeout,
+    output: envelope.body,
     endedAt: message.time.created,
   }
 }

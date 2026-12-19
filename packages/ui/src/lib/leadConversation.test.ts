@@ -27,6 +27,10 @@ describe('lead conversation projection', () => {
       id: 'background', sessionID: 'synthetic-session', role: 'synthetic', time: { created: 5 },
       text: 'Synthetic background report', metadata: { source: 'openchamber-session' },
     });
+    const nativeBackground = entry({
+      id: 'native-background', sessionID: 'synthetic-session', role: 'synthetic', time: { created: 5 },
+      text: '<background-result kind="subagent" sessionID="ses_child" state="completed" description="audit">\nDone\n</background-result>',
+    });
     const unpublished = assistant('unpublished', 6, [text('unpublished', 'Private background reply')]);
     const completed: Entry = entry({
       id: 'completed', sessionID: 'synthetic-session', role: 'compaction', time: { created: 8 },
@@ -48,6 +52,10 @@ describe('lead conversation projection', () => {
     expect(projection.messages.map(({ info }) => info.id)).toEqual([
       'human', 'direct', 'running', 'completed', 'published:published', 'published', 'failed',
     ]);
+    for (const wake of [background, nativeBackground]) {
+      const repeat = leadConversation([human, direct, wake, unpublished], {});
+      expect(repeat.messages.map(({ info }) => info.id)).toEqual(['human', 'direct']);
+    }
     expect(projection.messages).not.toContain(unpublished);
     const compactions = projection.messages.filter(
       (item): item is { info: CompactionMessage; parts: Part[] } => item.info.role === 'compaction',

@@ -307,9 +307,21 @@ describe("readSessionNotice: shown", () => {
       })
     })
 
-    test("falls back to a plain plugin notice when codemode metadata is incomplete", () => {
+    test("falls back to a plain plugin notice when codemode metadata is incomplete without an envelope, and reads the envelope with or without a description", () => {
       expect(readSessionNotice(synthetic("Script", { source: "codemode", state: "completed" }, "body"))?.kind).toBe("plugin")
       expect(readSessionNotice(synthetic("Script", { source: "codemode", jobID: "cm_1", state: "unknown" }, "body"))?.kind).toBe("plugin")
+      expect(readSessionNotice(synthetic("Script", undefined, envelope("completed", "done", "cm_env")))).toMatchObject({
+        kind: "codemode",
+        jobID: "cm_env",
+        state: "completed",
+        output: "```text\ndone\n```",
+      })
+      expect(readSessionNotice(synthetic(undefined, undefined, envelope("completed", "done", "cm_no_desc")))).toMatchObject({
+        kind: "codemode",
+        jobID: "cm_no_desc",
+        state: "completed",
+        output: "```text\ndone\n```",
+      })
     })
   })
 })
@@ -332,11 +344,13 @@ describe("readSessionNotice: hidden", () => {
 
   test("a subagent report and a dispatched session's result", () => {
     expect(readSessionNotice(synthetic("review", { source: "subagent", childID: "ses_c", state: "completed" }))).toBeUndefined()
+    expect(readSessionNotice(synthetic("review", undefined, '<background-result kind="subagent" sessionID="ses_c" state="completed" description="review">\nDone\n</background-result>'))).toBeUndefined()
     expect(readSessionNotice(synthetic("Fix it", { source: "openchamber-session", sessionID: "ses_d", state: "completed" }))).toBeUndefined()
   })
 
   test("a background command's completion", () => {
     expect(readSessionNotice(synthetic("ls", { source: "shell", shellID: "sh_1", state: "error" }))).toBeUndefined()
+    expect(readSessionNotice(synthetic("ls", undefined, '<background-result kind="shell" id="sh_1" state="error" command="ls">\nfailed\n</background-result>'))).toBeUndefined()
   })
 
   test("the notes that the user stopped a subagent or a command", () => {

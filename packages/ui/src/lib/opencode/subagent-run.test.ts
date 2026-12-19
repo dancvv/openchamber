@@ -40,9 +40,21 @@ describe("readSubagentRun", () => {
     expect(readSubagentRun(report({ metadata: { source: "subagent", state: "completed" } }))).toBeUndefined()
   })
 
-  test("unwraps the background-result envelope OpenCode 2.4 sends", () => {
-    const text = '<background-result kind="subagent" sessionID="ses_child" state="completed" description="review changes">\n## Findings\n\nNone.\n</background-result>'
+  test("unwraps the background-result envelope OpenCode 2.4 sends, with or without subagent metadata", () => {
+    const text = '<background-result kind="subagent" sessionID="ses_child" state="completed" description="review a -> b">\n## Findings\n\nNone.\n</background-result>'
     expect(readSubagentRun(report({ text }))?.output).toBe("## Findings\n\nNone.")
+    expect(readSubagentRun(report({ text, description: undefined, metadata: undefined }))).toEqual({
+      childSessionID: "ses_child",
+      state: "completed",
+      description: "review a -> b",
+      output: "## Findings\n\nNone.",
+      reportedAt: 20,
+    })
+    expect(readSubagentRun(report({ text, metadata: { source: "background" } }))).toMatchObject({
+      childSessionID: "ses_child",
+      state: "completed",
+      output: "## Findings\n\nNone.",
+    })
   })
 
   test("keeps text without the envelope as is", () => {
@@ -129,6 +141,14 @@ describe("subagent calls that went to the background", () => {
     expect(messages.map((record) => record.info.id)).toEqual(["msg_assistant", "msg_command"])
     expect(reports.get("ses_child")).toMatchObject({ reportedAt: 20 })
     expect(reports.has("ses_command")).toBe(false)
+
+    const woken = [
+      { info: { ...assistant, finish: "stop" as const }, parts: [] },
+      { info: report({ id: "msg_worktree", metadata: undefined, text: '<background-result kind="subagent" sessionID="ses_worktree" state="completed" description="audit">\nDone\n</background-result>' }), parts: [] },
+      { info: { ...assistant, id: "msg_wake", time: { created: 25 }, finish: "stop" as const }, parts: [] },
+    ]
+    expect(projectSubagentHistory(woken, (id) => startedAt.get(id)).messages.map((record) => record.info.id))
+      .toEqual(["msg_assistant", "msg_worktree", "msg_wake"])
   })
 
   test("a follow-up that reached the child and then failed still guards the original answer", () => {

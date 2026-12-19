@@ -227,4 +227,24 @@ test('a subagent report that wakes the agent opens its turn, so waiting is not p
 
     const onTheWay = [user('u'), answer('a1', 'tool-calls', [call]), report('r', 'subagent'), answer('a2')];
     expect(projectTurnRecords(projectSubagentHistory(onTheWay, () => undefined).messages).turns).toHaveLength(1);
+
+    const nativeWake: ChatMessageEntry = {
+        info: {
+            id: 'bg_wake', sessionID: 's', role: 'synthetic', time: { created: ++clock },
+            text: '<background-result kind="subagent" sessionID="ses_worktree" state="completed" description="audit">\nDone\n</background-result>',
+            description: 'audit',
+        },
+        parts: [],
+    };
+    for (const [dispatchFinish, wakeEntry, openerId] of [
+        ['stop', report('worktree_wake', 'subagent'), 'worktree_wake'],
+        ['tool-calls', nativeWake, 'bg_wake'],
+    ] as const) {
+        const liveWithoutIdle = projectColumnHistory([user('u_live'), answer('a_dispatch', dispatchFinish), wakeEntry, answer('a_reply')], undefined, new Map());
+        const projectedLive = projectTurnRecords(attachSyntheticContext(liveWithoutIdle.viewportMessages));
+        expect(projectedLive.turns.map((turn) => [turn.turnId, turn.assistantMessageIds])).toEqual([
+            ['u_live', ['a_dispatch']],
+            [openerId, ['a_reply']],
+        ]);
+    }
 });

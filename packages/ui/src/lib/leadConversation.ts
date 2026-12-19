@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { readContextPart } from './messages/contextParts';
 import { parseMetadata } from './metadataParse';
+import { readBackgroundResultEnvelope } from './opencode/background-result';
 import type { Message, Metadata, Part } from './opencode/model';
 import { readPromptOrigin } from './opencode/prompt-origin';
 import { readSessionNotice } from './opencode/session-notices';
@@ -24,7 +25,7 @@ export function leadInput(message: Message): 'human' | 'background' | undefined 
   }
   if (message.role !== 'synthetic') return;
   const source = message.metadata?.source;
-  if (typeof source === 'string' && wakes.has(source)) return 'background';
+  if ((typeof source === 'string' && wakes.has(source)) || readBackgroundResultEnvelope(message.text)) return 'background';
   const answer = message.metadata?.[UI_BLOCK_ANSWER_METADATA_KEY];
   if (answer && parseMetadata(uiBlockAnswerRecord, answer).success) return 'human';
   if (message.metadata?.openchamberLeadAnswer || source === 'openchamber-page-answer') {
